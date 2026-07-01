@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <limits>
 
 #include "auto_compiled_model.hpp"
 #include "auto_schedule.hpp"
@@ -388,17 +389,33 @@ std::shared_ptr<ov::ICompiledModel> Plugin::compile_model_impl(const std::filesy
         OPENVINO_THROW("OpenVino Model is empty!");
     bool work_mode_auto = get_device_name() == "AUTO";
     auto load_config = m_plugin_config;
+
+    // Extract the optional DEVICE_PERF_DATA payload. It is consumed by AUTO's device
+    // selection logic and must not be forwarded as a core property.
+    ov::AnyMap filtered_properties = properties;
+    std::string device_perf_data;
+    if (auto it = filtered_properties.find("DEVICE_PERF_DATA"); it != filtered_properties.end()) {
+        device_perf_data = it->second.as<std::string>();
+        filtered_properties.erase(it);
+        LOG_INFO_TAG("[PERF_DATA] DEVICE_PERF_DATA found, JSON length=%s",
+                     std::to_string(device_perf_data.size()).c_str());
+    } else if (work_mode_auto) {
+        LOG_DEBUG_TAG("[PERF_DATA] No DEVICE_PERF_DATA in properties");
+    }
+
     // if no perf hint from user with compiled model, or already been set with plugin
     // apply latency for AUTO, tput for MULTI
-    auto iter_config = properties.find(ov::hint::performance_mode.name());
-    bool is_hint_set = m_plugin_config.is_set_by_user(ov::hint::performance_mode) || iter_config != properties.end();
+    auto iter_config = filtered_properties.find(ov::hint::performance_mode.name());
+    bool is_hint_set =
+        m_plugin_config.is_set_by_user(ov::hint::performance_mode) || iter_config != filtered_properties.end();
     if (!is_hint_set && work_mode_auto) {
         // NO user sets perfHint, then set perfhint to 'LATENCY' for AutoCompiledModel.
         load_config.set_property(ov::hint::performance_mode(ov::hint::PerformanceMode::LATENCY));
     }
     // updateFromMap will check config valid
-    load_config.set_user_property(properties);
+    load_config.set_user_property(filtered_properties);
     load_config.apply_user_properties();
+
     if (!work_mode_auto) {
         if (iter_config != properties.end() && iter_config->second.as<std::string>() != "THROUGHPUT") {
             LOG_WARNING_TAG("User set perf_hint:%s, but MULTI supports THROUGHPUT only",
@@ -485,6 +502,18 @@ std::shared_ptr<ov::ICompiledModel> Plugin::compile_model_impl(const std::filesy
         auto_s_context->m_utilization_thresholds.insert(device_utilization_thresholds.begin(),
                                                         device_utilization_thresholds.end());
     }
+    // Parse the CPUID-keyed performance data used for AUTO XPU selection.
+    auto_s_context->m_perf_data = DevicePerfData::parse(device_perf_data);
+    if (!device_perf_data.empty()) {
+        if (auto_s_context->m_perf_data.empty()) {
+            LOG_WARNING_TAG("[PERF_DATA] DEVICE_PERF_DATA provided but parsed empty - check JSON schema "
+                            "(expected {cpuid:{CPU:{AIL:[...],TPT:[...]}}})");
+        } else {
+            LOG_INFO_TAG("[PERF_DATA] Parsed %s CPUID profile(s)",
+                         std::to_string(auto_s_context->m_perf_data.size()).c_str());
+        }
+    }
+
     auto_s_context->m_startup_fallback = load_config.get_property(ov::intel_auto::enable_startup_fallback);
     auto_s_context->m_runtime_fallback = load_config.get_property(ov::intel_auto::enable_runtime_fallback);
     // in case of mismatching shape conflict when AUTO creates the infer requests for actual device with reshaped model
@@ -674,8 +703,23 @@ std::list<DeviceInformation> Plugin::get_valid_device(const std::vector<DeviceIn
 DeviceInformation Plugin::select_device(const std::vector<DeviceInformation>& meta_devices,
                                         const std::string& model_precision,
                                         unsigned int priority,
-                                        const std::unordered_map<std::string, unsigned>& utilization_thresholds) {
+                                        const std::unordered_map<std::string, unsigned>& utilization_thresholds,
+                                        const DevicePerfData& perf_data,
+                                        ov::hint::PerformanceMode performance_hint) {
     OV_ITT_SCOPED_TASK(itt::domains::AutoPlugin, "Plugin::SelectDevice");
+
+    // When DEVICE_PERF_DATA is provided (AUTO only), pick the XPU using CPUID-keyed
+    // AIL/TPT curves interpolated at the current device utilization.
+    if (!perf_data.empty()) {
+        LOG_INFO_TAG("[PERF_DATA] Attempting perf-profile based selection");
+        auto selected = select_device_by_perf_profile(meta_devices, perf_data, performance_hint);
+        if (!selected.device_name.empty()) {
+            LOG_INFO_TAG("[PERF_DATA] Perf-profile selected device: %s", selected.device_name.c_str());
+            register_priority(priority, selected.unique_name);
+            return selected;
+        }
+        LOG_INFO_TAG("[PERF_DATA] Perf-profile made no pick, using default priority logic");
+    }
 
     std::list<DeviceInformation> valid_devices = get_valid_device(meta_devices, model_precision);
 
@@ -780,6 +824,130 @@ DeviceInformation Plugin::select_device(const std::vector<DeviceInformation>& me
     //recode the device priority
     register_priority(priority, ptr_select_device->unique_name);
     return *ptr_select_device;
+}
+
+std::string Plugin::read_platform_cpuid() const {
+    try {
+        auto cpuid = ov::util::get_device_cpuid();
+        LOG_DEBUG_TAG("[PERF_DATA] Raw platform CPUID: '%s'", cpuid.c_str());
+        return cpuid;
+    } catch (...) {
+        LOG_DEBUG_TAG("[PERF_DATA] Failed to read platform CPUID");
+        return {};
+    }
+}
+
+DeviceInformation Plugin::select_device_by_perf_profile(const std::vector<DeviceInformation>& meta_devices,
+                                                        const DevicePerfData& perf_data,
+                                                        ov::hint::PerformanceMode performance_hint) const {
+    const bool use_latency = (performance_hint == ov::hint::PerformanceMode::LATENCY);
+    const bool use_tput = (performance_hint == ov::hint::PerformanceMode::THROUGHPUT);
+    LOG_INFO_TAG("[PERF_DATA] select_device_by_perf_profile: hint=%s, candidates=%s",
+                 use_latency ? "LATENCY" : (use_tput ? "THROUGHPUT" : "OTHER"),
+                 std::to_string(meta_devices.size()).c_str());
+    if (perf_data.empty() || meta_devices.empty() || (!use_latency && !use_tput)) {
+        LOG_DEBUG_TAG("[PERF_DATA] Skipping (no data, no devices, or unsupported hint)");
+        return DeviceInformation{};
+    }
+
+    const auto cpuid = read_platform_cpuid();
+    if (cpuid.empty()) {
+        LOG_INFO_TAG("[PERF_DATA] CPUID unavailable, falling back to priority selection");
+        return DeviceInformation{};
+    }
+    const auto* profiles = perf_data.profiles_for(cpuid);
+    if (!profiles) {
+        LOG_INFO_TAG("[PERF_DATA] No profile for CPUID '%s' (normalized '%s'), falling back",
+                     cpuid.c_str(),
+                     DevicePerfData::normalize_cpuid(cpuid).c_str());
+        return DeviceInformation{};
+    }
+    LOG_INFO_TAG("[PERF_DATA] Matched CPUID '%s' with %s device-type profile(s)",
+                 cpuid.c_str(),
+                 std::to_string(profiles->size()).c_str());
+
+    const DeviceInformation* best = nullptr;
+    float best_value = use_latency ? std::numeric_limits<float>::max() : std::numeric_limits<float>::lowest();
+    float second_value = best_value;
+    for (const auto& device : meta_devices) {
+        ov::DeviceIDParser parsed{device.device_name};
+        const auto it = profiles->find(parsed.get_device_name());
+        if (it == profiles->end()) {
+            LOG_DEBUG_TAG("[PERF_DATA] Device %s (type %s): no profile entry, skipped",
+                          device.device_name.c_str(),
+                          parsed.get_device_name().c_str());
+            continue;
+        }
+        const auto& curve = use_latency ? it->second.ail : it->second.tpt;
+        if (curve.empty()) {
+            LOG_DEBUG_TAG("[PERF_DATA] Device %s: %s curve empty, skipped",
+                          device.device_name.c_str(),
+                          use_latency ? "AIL" : "TPT");
+            continue;
+        }
+        std::string device_luid;
+        try {
+            device_luid = device.device_name.find("CPU") == std::string::npos
+                              ? get_core()->get_property(device.device_name, ov::device::luid.name(), {}).as<std::string>()
+                              : "";
+        } catch (const ov::Exception&) {
+            device_luid.clear();
+        }
+        auto util_map = get_device_utilization(device_luid, parsed.get_device_name());
+        const std::string key = device_luid.empty() ? std::string("Total") : device_luid;
+        if (util_map.count(key) == 0) {
+            LOG_DEBUG_TAG("[PERF_DATA] Device %s: no utilization for key '%s', skipped",
+                          device.device_name.c_str(),
+                          key.c_str());
+            continue;
+        }
+        const float utilization = util_map[key];
+        const float value = curve.interpolate(utilization);
+        LOG_INFO_TAG("[PERF_DATA] Device %s (type %s): utilization=%s, %s=%s",
+                     device.device_name.c_str(),
+                     parsed.get_device_name().c_str(),
+                     std::to_string(utilization).c_str(),
+                     use_latency ? "AIL" : "TPT",
+                     std::to_string(value).c_str());
+        const bool better = use_latency ? (value < best_value) : (value > best_value);
+        if (better) {
+            second_value = best_value;
+            best_value = value;
+            best = &device;
+        } else {
+            const bool better_than_second = use_latency ? (value < second_value) : (value > second_value);
+            if (better_than_second)
+                second_value = value;
+        }
+    }
+    if (!best) {
+        LOG_INFO_TAG("[PERF_DATA] No device had usable profile/utilization, falling back");
+        return DeviceInformation{};
+    }
+
+    // Require at least a 10 percent advantage over the runner-up before overriding priority-based selection.
+    const bool has_competitor = use_latency ? (second_value != std::numeric_limits<float>::max())
+                                            : (second_value != std::numeric_limits<float>::lowest());
+    if (has_competitor) {
+        const bool meets_threshold =
+            use_latency ? (best_value <= second_value * 0.9f) : (best_value >= second_value * 1.1f);
+        LOG_INFO_TAG("[PERF_DATA] Best=%s value=%s runner-up=%s, threshold met: %s",
+                     best->device_name.c_str(),
+                     std::to_string(best_value).c_str(),
+                     std::to_string(second_value).c_str(),
+                     meets_threshold ? "yes" : "no");
+        if (!meets_threshold) {
+            LOG_INFO_TAG("[PERF_DATA] Advantage under 10 percent, falling back to priority selection");
+            return DeviceInformation{};
+        }
+    } else {
+        LOG_INFO_TAG("[PERF_DATA] Only one device had a profile (%s), selecting it",
+                     best->device_name.c_str());
+    }
+    LOG_INFO_TAG("[PERF_DATA] Selected %s based on %s profile",
+                 best->device_name.c_str(),
+                 use_latency ? "AIL" : "TPT");
+    return *best;
 }
 
 void Plugin::unregister_priority(const unsigned int& priority, const std::string& device_name) {

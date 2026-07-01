@@ -42,7 +42,9 @@ endif()
 
 find_package(Threads REQUIRED)
 target_link_libraries(${TARGET_NAME} PRIVATE Threads::Threads)
-
+if(TARGET nlohmann_json::nlohmann_json)
+    target_link_libraries(${TARGET_NAME} PRIVATE nlohmann_json::nlohmann_json)
+endif()
 ov_set_threading_interface_for(${TARGET_NAME})
 
 # must be called after all target_link_libraries

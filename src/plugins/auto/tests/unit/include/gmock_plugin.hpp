@@ -36,7 +36,9 @@ public:
                 ((const std::vector<DeviceInformation>&),
                  const std::string&,
                  unsigned int,
-                 (const std::unordered_map<std::string, unsigned>&)),
+                 (const std::unordered_map<std::string, unsigned>&),
+                 (const DevicePerfData&),
+                 ov::hint::PerformanceMode),
                 (override));
     MOCK_METHOD((std::vector<DeviceInformation>),
                 parse_meta_devices,

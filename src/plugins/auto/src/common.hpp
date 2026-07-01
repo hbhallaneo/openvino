@@ -19,6 +19,7 @@
 #include "openvino/runtime/threading/thread_safe_containers.hpp"
 #include "transformations/utils/utils.hpp"
 #include "utils/log_util.hpp"
+#include "perf_data_selector.hpp"
 
 #ifdef  MULTIUNITTEST
 #define MOCKTESTMACRO virtual
@@ -223,6 +224,7 @@ public:
     SoCompiledModel                                m_hw_compiled_model;
     std::string                                    m_model_precision;
     std::unordered_map<std::string, unsigned>      m_utilization_thresholds;
+    DevicePerfData                                 m_perf_data;
     // hold the resource of static variable to avoid the unexpected destruction.
     std::shared_ptr<std::mutex>                                          m_mtx;
     std::shared_ptr<std::map<unsigned int, std::list<std::string>>>      m_priority_map;

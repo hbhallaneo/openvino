@@ -93,11 +93,14 @@ void AutoSchedule::init() {
     }
     m_compile_context[ACTUALDEVICE].m_model_precision = m_context->m_model_precision;
     m_compile_context[ACTUALDEVICE].m_meta_devices = m_context->m_device_priorities;
+
     m_compile_context[ACTUALDEVICE].m_device_info =
         m_plugin->select_device(m_context->m_device_priorities,
                                 m_compile_context[ACTUALDEVICE].m_model_precision,
                                 m_context->m_model_priority,
-                                m_context->m_utilization_thresholds);
+                                m_context->m_utilization_thresholds,
+                                m_context->m_perf_data,
+                                m_context->m_performance_hint.as<ov::hint::PerformanceMode>());
 
     auto load_device_task = [&](AutoCompileContext* context_ptr, const std::shared_ptr<ov::Model>& model) {
         try_to_compile_model(*context_ptr, model);

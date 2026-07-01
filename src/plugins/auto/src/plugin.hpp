@@ -57,8 +57,19 @@ public:
     select_device(const std::vector<DeviceInformation>& meta_devices,
                   const std::string& model_precision = "FP32",
                   unsigned int priority = 0,
-                  const std::unordered_map<std::string, unsigned>& utilization_thresholds = {});
+                  const std::unordered_map<std::string, unsigned>& utilization_thresholds = {},
+                  const DevicePerfData& perf_data = {},
+                  ov::hint::PerformanceMode performance_hint = ov::hint::PerformanceMode::LATENCY);
+
+private:
+    std::string read_platform_cpuid() const;
+    DeviceInformation select_device_by_perf_profile(const std::vector<DeviceInformation>& meta_devices,
+                                                     const DevicePerfData& perf_data,
+                                                     ov::hint::PerformanceMode performance_hint) const;
+
+public:
     void unregister_priority(const unsigned int& priority, const std::string& device_name);
+
     void register_priority(const unsigned int& priority, const std::string& device_name);
 
     ov::SoPtr<ov::IRemoteContext> create_context(const ov::AnyMap& remote_properties) const override;

@@ -121,8 +121,11 @@ ov::mock_auto_plugin::tests::BaseTest::BaseTest(const MODELTYPE modelType) {
         .WillByDefault([this](const std::vector<DeviceInformation>& metaDevices,
                               const std::string& netPrecision,
                               unsigned int priority,
-                              const std::unordered_map<std::string, unsigned>& utilization_thresholds) {
-            return plugin->Plugin::select_device(metaDevices, netPrecision, priority, utilization_thresholds);
+                              const std::unordered_map<std::string, unsigned>& utilization_thresholds,
+                              const DevicePerfData& perf_data,
+                              ov::hint::PerformanceMode performance_hint) {
+            return plugin->Plugin::select_device(metaDevices, netPrecision, priority,
+                                                 utilization_thresholds, perf_data, performance_hint);
         });
 
     ON_CALL(*plugin, get_valid_device)

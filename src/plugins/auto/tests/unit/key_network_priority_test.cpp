@@ -75,7 +75,7 @@ TEST_P(KeyNetworkPriorityTest, SelectDevice) {
                        {"OTHER", {}, 2, "01", "OTHER_01", 0}};
     }
 
-    EXPECT_CALL(*plugin, select_device(_, _, _, _)).Times(sizeOfConfigs);
+    EXPECT_CALL(*plugin, select_device(_, _, _, _, _, _)).Times(sizeOfConfigs);
     EXPECT_CALL(*core, get_property(_, _, _)).Times(AtLeast(sizeOfConfigs * 4));
 
     for (auto& item : PriorityConfigs) {
@@ -101,7 +101,7 @@ TEST_P(KeyNetworkPriorityTest, MultiThreadsSelectDevice) {
                        {"GPU.1", {}, 2, "01", "dGPU_01", 0},
                        {"OTHER", {}, 2, "01", "OTHER_01", 0}};
     }
-    EXPECT_CALL(*plugin, select_device(_, _, _, _)).Times(sizeOfConfigs * 2);
+    EXPECT_CALL(*plugin, select_device(_, _, _, _, _, _)).Times(sizeOfConfigs * 2);
     EXPECT_CALL(*core, get_property(_, _, _)).Times(AtLeast(sizeOfConfigs * 4 * 2));
     // selectdevice in multi threads, and UnregisterPriority them all, should not affect the
     // Priority Map

@@ -15,5 +15,8 @@ CPUDeviceMonitor::CPUDeviceMonitor() : IDeviceMonitor("CPU") {
 std::map<std::string, float> CPUDeviceMonitor::get_utilization() {
     return m_impl->get_utilization();
 }
+std::string CPUDeviceMonitor::get_cpuid() {
+    return m_impl->get_cpuid();
+}
 }  // namespace util
 }  // namespace ov

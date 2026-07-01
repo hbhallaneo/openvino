@@ -24,5 +24,12 @@ std::map<std::string, float> get_device_utilization(const std::string& device_id
         return {};
     }
 }
+std::string get_device_cpuid() {
+    try {
+        return ov::util::CPUDeviceMonitor().get_cpuid();
+    } catch (...) {
+        return {};
+    }
+}
 }  // namespace util
 }  // namespace ov
