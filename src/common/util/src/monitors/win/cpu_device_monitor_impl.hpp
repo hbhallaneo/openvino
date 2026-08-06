@@ -53,21 +53,6 @@ public:
         return result;
     }
 
-    std::string get_cpuid() override {
-        if (!m_ipf) {
-            return {};
-        }
-        try {
-            auto json_str = m_ipf->GetNode("Platform.SOC.Info.CPUID");
-            // GetNode returns a JSON-encoded value; decode the string literal
-            // ("c06c2" -> c06c2) so callers get the bare CPUID.
-            auto j = nlohmann::json::parse(json_str);
-            return j.is_string() ? j.get<std::string>() : json_str;
-        } catch (...) {
-            return {};
-        }
-    }
-
 private:
     std::unique_ptr<Ipf::ClientApi> m_ipf;
 };

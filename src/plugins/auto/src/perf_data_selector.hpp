@@ -10,51 +10,42 @@
 #include <utility>
 #include <vector>
 
-
 namespace ov {
 namespace auto_plugin {
 
-// A single AIL or TPT curve: (utilization%, metric value) samples sorted by utilization.
+// A single AIL curve: (utilization%, latency) samples sorted by utilization.
 struct PerfCurve {
-	std::vector<std::pair<float, float>> samples;
-	bool empty() const {
-		return samples.empty();
-	}
+    std::vector<std::pair<float, float>> samples;
+    bool empty() const {
+        return samples.empty();
+    }
 
-	// Linear interpolation; clamps to the endpoints outside the sampled range.
-	float interpolate(float utilization) const;
+    // Linear interpolation; clamps to the endpoints outside the sampled range.
+    float interpolate(float utilization) const;
 };
 
-struct DevicePerfProfile {
-	PerfCurve ail;  // Average Inference Latency (lower is better)
-	PerfCurve tpt;  // Throughput (higher is better)
-};
-
-// Parsed DEVICE_PERF_DATA: normalized CPUID -> (device type "CPU"/"GPU"/"NPU" -> profile).
+// Parsed DEVICE_PERF_DATA: device type ("CPU"/"GPU"/"NPU") -> AIL curve.
 class DevicePerfData {
 public:
-	DevicePerfData() = default;
+    DevicePerfData() = default;
 
-	// Parses the DEVICE_PERF_DATA JSON string. Returns empty data on any error.
-	static DevicePerfData parse(const std::string& json_str);
+    // Parses the DEVICE_PERF_DATA JSON string. Returns empty data on any error.
+    static DevicePerfData parse(const std::string& json_str);
 
-	// Canonical comparison form: trimmed, 0x-stripped, upper-cased hex.
-	static std::string normalize_cpuid(const std::string& cpuid);
+    bool empty() const {
+        return m_profiles.empty();
+    }
 
-	bool empty() const {
-		return m_profiles.empty();
-	}
-
-    // Number of distinct CPUID profiles parsed (for diagnostics).
+    // Number of device-type AIL profiles parsed (for diagnostics).
     std::size_t size() const {
         return m_profiles.size();
     }
 
-	// Returns nullptr when the CPUID is not present.
-	const std::map<std::string, DevicePerfProfile>* profiles_for(const std::string& cpuid) const;
+    // Returns nullptr when the device type has no AIL curve.
+    const PerfCurve* curve_for(const std::string& device_type) const;
 
 private:
-	std::map<std::string, std::map<std::string, DevicePerfProfile>> m_profiles;
+    std::map<std::string, PerfCurve> m_profiles;
 };
 
 }  // namespace auto_plugin

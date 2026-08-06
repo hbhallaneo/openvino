@@ -16,7 +16,6 @@ class CPUDeviceMonitor : public IDeviceMonitor {
 public:
     CPUDeviceMonitor();
     std::map<std::string, float> get_utilization() override;
-    std::string get_cpuid() override;
 
 private:
     std::shared_ptr<IDeviceMonitorImpl> m_impl = nullptr;

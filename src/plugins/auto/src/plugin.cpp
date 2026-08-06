@@ -502,14 +502,17 @@ std::shared_ptr<ov::ICompiledModel> Plugin::compile_model_impl(const std::filesy
         auto_s_context->m_utilization_thresholds.insert(device_utilization_thresholds.begin(),
                                                         device_utilization_thresholds.end());
     }
-    // Parse the CPUID-keyed performance data used for AUTO XPU selection.
+    // Parse the device-type AIL performance data used for AUTO latency-based selection.
+    if (!device_perf_data.empty()) {
+        LOG_DEBUG_TAG("[PERF_DATA] Raw payload: %s", device_perf_data.c_str());
+    }
     auto_s_context->m_perf_data = DevicePerfData::parse(device_perf_data);
     if (!device_perf_data.empty()) {
         if (auto_s_context->m_perf_data.empty()) {
             LOG_WARNING_TAG("[PERF_DATA] DEVICE_PERF_DATA provided but parsed empty - check JSON schema "
-                            "(expected {cpuid:{CPU:{AIL:[...],TPT:[...]}}})");
+                            "(expected {CPU:{AIL:[...]},GPU:{AIL:[...]},NPU:{AIL:[...]}})");
         } else {
-            LOG_INFO_TAG("[PERF_DATA] Parsed %s CPUID profile(s)",
+            LOG_INFO_TAG("[PERF_DATA] Parsed %s device AIL profile(s)",
                          std::to_string(auto_s_context->m_perf_data.size()).c_str());
         }
     }
@@ -826,63 +829,31 @@ DeviceInformation Plugin::select_device(const std::vector<DeviceInformation>& me
     return *ptr_select_device;
 }
 
-std::string Plugin::read_platform_cpuid() const {
-    try {
-        auto cpuid = ov::util::get_device_cpuid();
-        LOG_DEBUG_TAG("[PERF_DATA] Raw platform CPUID: '%s'", cpuid.c_str());
-        return cpuid;
-    } catch (...) {
-        LOG_DEBUG_TAG("[PERF_DATA] Failed to read platform CPUID");
-        return {};
-    }
-}
-
 DeviceInformation Plugin::select_device_by_perf_profile(const std::vector<DeviceInformation>& meta_devices,
                                                         const DevicePerfData& perf_data,
                                                         ov::hint::PerformanceMode performance_hint) const {
-    const bool use_latency = (performance_hint == ov::hint::PerformanceMode::LATENCY);
-    const bool use_tput = (performance_hint == ov::hint::PerformanceMode::THROUGHPUT);
-    LOG_INFO_TAG("[PERF_DATA] select_device_by_perf_profile: hint=%s, candidates=%s",
-                 use_latency ? "LATENCY" : (use_tput ? "THROUGHPUT" : "OTHER"),
+    // Perf-data selection is only applied for the LATENCY hint (AIL curves).
+    if (performance_hint != ov::hint::PerformanceMode::LATENCY) {
+        LOG_DEBUG_TAG("[PERF_DATA] Hint is not LATENCY, skipping perf-profile selection");
+        return DeviceInformation{};
+    }
+    LOG_INFO_TAG("[PERF_DATA] select_device_by_perf_profile: hint=LATENCY, candidates=%s",
                  std::to_string(meta_devices.size()).c_str());
-    if (perf_data.empty() || meta_devices.empty() || (!use_latency && !use_tput)) {
-        LOG_DEBUG_TAG("[PERF_DATA] Skipping (no data, no devices, or unsupported hint)");
+    if (perf_data.empty() || meta_devices.empty()) {
+        LOG_DEBUG_TAG("[PERF_DATA] Skipping (no data or no devices)");
         return DeviceInformation{};
     }
-
-    const auto cpuid = read_platform_cpuid();
-    if (cpuid.empty()) {
-        LOG_INFO_TAG("[PERF_DATA] CPUID unavailable, falling back to priority selection");
-        return DeviceInformation{};
-    }
-    const auto* profiles = perf_data.profiles_for(cpuid);
-    if (!profiles) {
-        LOG_INFO_TAG("[PERF_DATA] No profile for CPUID '%s' (normalized '%s'), falling back",
-                     cpuid.c_str(),
-                     DevicePerfData::normalize_cpuid(cpuid).c_str());
-        return DeviceInformation{};
-    }
-    LOG_INFO_TAG("[PERF_DATA] Matched CPUID '%s' with %s device-type profile(s)",
-                 cpuid.c_str(),
-                 std::to_string(profiles->size()).c_str());
 
     const DeviceInformation* best = nullptr;
-    float best_value = use_latency ? std::numeric_limits<float>::max() : std::numeric_limits<float>::lowest();
-    float second_value = best_value;
+    float best_value = std::numeric_limits<float>::max();
+    float second_value = std::numeric_limits<float>::max();
     for (const auto& device : meta_devices) {
         ov::DeviceIDParser parsed{device.device_name};
-        const auto it = profiles->find(parsed.get_device_name());
-        if (it == profiles->end()) {
-            LOG_DEBUG_TAG("[PERF_DATA] Device %s (type %s): no profile entry, skipped",
+        const auto* curve = perf_data.curve_for(parsed.get_device_name());
+        if (!curve || curve->empty()) {
+            LOG_DEBUG_TAG("[PERF_DATA] Device %s (type %s): no AIL curve, skipped",
                           device.device_name.c_str(),
                           parsed.get_device_name().c_str());
-            continue;
-        }
-        const auto& curve = use_latency ? it->second.ail : it->second.tpt;
-        if (curve.empty()) {
-            LOG_DEBUG_TAG("[PERF_DATA] Device %s: %s curve empty, skipped",
-                          device.device_name.c_str(),
-                          use_latency ? "AIL" : "TPT");
             continue;
         }
         std::string device_luid;
@@ -902,35 +873,29 @@ DeviceInformation Plugin::select_device_by_perf_profile(const std::vector<Device
             continue;
         }
         const float utilization = util_map[key];
-        const float value = curve.interpolate(utilization);
-        LOG_INFO_TAG("[PERF_DATA] Device %s (type %s): utilization=%s, %s=%s",
+        const float value = curve->interpolate(utilization);
+        LOG_INFO_TAG("[PERF_DATA] Device %s (type %s): utilization=%s, AIL=%s",
                      device.device_name.c_str(),
                      parsed.get_device_name().c_str(),
                      std::to_string(utilization).c_str(),
-                     use_latency ? "AIL" : "TPT",
                      std::to_string(value).c_str());
-        const bool better = use_latency ? (value < best_value) : (value > best_value);
-        if (better) {
+        if (value < best_value) {
             second_value = best_value;
             best_value = value;
             best = &device;
-        } else {
-            const bool better_than_second = use_latency ? (value < second_value) : (value > second_value);
-            if (better_than_second)
-                second_value = value;
+        } else if (value < second_value) {
+            second_value = value;
         }
     }
     if (!best) {
-        LOG_INFO_TAG("[PERF_DATA] No device had usable profile/utilization, falling back");
+        LOG_INFO_TAG("[PERF_DATA] No device had usable AIL profile/utilization, falling back");
         return DeviceInformation{};
     }
 
-    // Require at least a 10 percent advantage over the runner-up before overriding priority-based selection.
-    const bool has_competitor = use_latency ? (second_value != std::numeric_limits<float>::max())
-                                            : (second_value != std::numeric_limits<float>::lowest());
+    // Require at least a 10 percent lower latency than the runner-up before overriding priority.
+    const bool has_competitor = (second_value != std::numeric_limits<float>::max());
     if (has_competitor) {
-        const bool meets_threshold =
-            use_latency ? (best_value <= second_value * 0.9f) : (best_value >= second_value * 1.1f);
+        const bool meets_threshold = (best_value <= second_value * 0.9f);
         LOG_INFO_TAG("[PERF_DATA] Best=%s value=%s runner-up=%s, threshold met: %s",
                      best->device_name.c_str(),
                      std::to_string(best_value).c_str(),
@@ -941,12 +906,10 @@ DeviceInformation Plugin::select_device_by_perf_profile(const std::vector<Device
             return DeviceInformation{};
         }
     } else {
-        LOG_INFO_TAG("[PERF_DATA] Only one device had a profile (%s), selecting it",
+        LOG_INFO_TAG("[PERF_DATA] Only one device had an AIL profile (%s), selecting it",
                      best->device_name.c_str());
     }
-    LOG_INFO_TAG("[PERF_DATA] Selected %s based on %s profile",
-                 best->device_name.c_str(),
-                 use_latency ? "AIL" : "TPT");
+    LOG_INFO_TAG("[PERF_DATA] Selected %s based on AIL profile", best->device_name.c_str());
     return *best;
 }
 

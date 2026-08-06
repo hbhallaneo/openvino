@@ -13,9 +13,6 @@ class IDeviceMonitor {
 public:
     IDeviceMonitor(std::string device_name) : m_device_name(std::move(device_name)) {}
     virtual std::map<std::string, float> get_utilization() = 0;
-    virtual std::string get_cpuid() {
-        return {};
-    }
     const std::string& name() const {
         return m_device_name;
     }
@@ -29,8 +26,5 @@ class IDeviceMonitorImpl {
 public:
     virtual ~IDeviceMonitorImpl() = default;
     virtual std::map<std::string, float> get_utilization() = 0;
-    virtual std::string get_cpuid() {
-        return {};
-    }
 };
 }  // namespace ov::util

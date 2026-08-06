@@ -12,5 +12,4 @@
 namespace ov::util {
 std::map<std::string, float> get_device_utilization(const std::string& device_id,
                                                     const std::string& device_type = "");
-std::string get_device_cpuid();
-}  // namespace ov::util
+}  // namespace ov::util}  // namespace ov::util
